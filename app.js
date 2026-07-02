@@ -13,7 +13,8 @@ const App = (() => {
     marked: new Set(),
     timer: null,
     timeLeft: 0,
-    darkMode: false
+    darkMode: false,
+    savedTest: null  // {testId, currentModule, currentQuestionIdx, answers, marked, timeLeft, timestamp}
   };
 
   // Module config
@@ -100,6 +101,11 @@ const App = (() => {
         state.testHistory = parsed.testHistory || [];
         state.darkMode = parsed.darkMode || false;
       }
+      // Load saved in-progress test
+      const savedTest = localStorage.getItem('sat-prep-saved-test');
+      if (savedTest) {
+        state.savedTest = JSON.parse(savedTest);
+      }
     } catch (e) { /* ignore */ }
   }
 
@@ -111,6 +117,27 @@ const App = (() => {
         darkMode: state.darkMode
       }));
     } catch (e) { /* ignore */ }
+  }
+
+  function saveTestProgress() {
+    if (!state.currentTest) return;
+    try {
+      const data = {
+        testId: state.currentTest.id,
+        currentModule: state.currentModule,
+        currentQuestionIdx: state.currentQuestionIdx,
+        answers: state.answers,
+        marked: [...state.marked],
+        timeLeft: state.timeLeft,
+        timestamp: Date.now()
+      };
+      localStorage.setItem('sat-prep-saved-test', JSON.stringify(data));
+    } catch (e) { /* ignore */ }
+  }
+
+  function clearSavedTest() {
+    localStorage.removeItem('sat-prep-saved-test');
+    state.savedTest = null;
   }
 
   // ===== NAVIGATION =====
@@ -185,6 +212,11 @@ const App = (() => {
     document.getElementById('btn-continue-module').addEventListener('click', continueModule);
     document.getElementById('btn-confirm-submit').addEventListener('click', submitTest);
 
+    // Save & Exit
+    document.getElementById('btn-save-exit')?.addEventListener('click', saveAndExit);
+    document.getElementById('btn-resume-test')?.addEventListener('click', resumeSavedTest);
+    document.getElementById('btn-discard-saved')?.addEventListener('click', discardSavedTest);
+
     // Review filters
     ['review-section-filter', 'review-result-filter', 'review-difficulty-filter'].forEach(id => {
       document.getElementById(id)?.addEventListener('change', renderReviewList);
@@ -227,7 +259,7 @@ const App = (() => {
   }
 
   function getTestName(testId) {
-    const tests = window.SAT_TESTS || [];
+    const tests = getAllTests();
     const t = tests.find(t => t.id === testId);
     return t ? t.name : testId;
   }
@@ -244,7 +276,7 @@ const App = (() => {
 
   // ===== TEST LIST =====
   function renderTests() {
-    const tests = window.SAT_TESTS || [];
+    const tests = getAllTests();
     const container = document.getElementById('test-list');
 
     if (tests.length === 0) {
@@ -256,6 +288,7 @@ const App = (() => {
       const history = state.testHistory.filter(h => h.testId === test.id);
       const lastAttempt = history.length > 0 ? history[history.length - 1] : null;
       const totalQ = test.modules.rw1.length + test.modules.rw2.length + test.modules.math1.length + test.modules.math2.length;
+      const hasSaved = state.savedTest && state.savedTest.testId === test.id;
 
       return `
         <div class="test-card" onclick="App.startTest('${test.id}')">
@@ -275,7 +308,7 @@ const App = (() => {
               <span class="test-score-mini total">Total: ${lastAttempt.totalScore}</span>
             </div>
           ` : ''}
-          <button class="btn btn-primary btn-sm">${lastAttempt ? 'Retake Test' : 'Start Test'}</button>
+          <button class="btn btn-primary btn-sm">${hasSaved ? '▶ Resume' : lastAttempt ? 'Retake Test' : 'Start Test'}</button>
         </div>
       `;
     }).join('');
@@ -283,7 +316,7 @@ const App = (() => {
 
   // ===== TEST TAKING =====
   function startTest(testId) {
-    const tests = window.SAT_TESTS || [];
+    const tests = getAllTests();
     const test = tests.find(t => t.id === testId);
     if (!test) return;
 
@@ -316,6 +349,7 @@ const App = (() => {
     state.timer = setInterval(() => {
       state.timeLeft--;
       updateTimerDisplay();
+      if (state.timeLeft % 30 === 0) saveTestProgress();
       if (state.timeLeft <= 0) {
         clearInterval(state.timer);
         autoAdvanceModule();
@@ -496,11 +530,48 @@ const App = (() => {
   }
 
   function exitTest() {
-    if (confirm('Are you sure you want to exit? Your progress will be lost.')) {
+    if (confirm('Are you sure you want to exit? Your progress will be lost. Use Save & Exit to keep your progress.')) {
       clearInterval(state.timer);
+      clearSavedTest();
       state.currentTest = null;
       navigate('tests');
     }
+  }
+
+  function saveAndExit() {
+    saveTestProgress();
+    clearInterval(state.timer);
+    state.currentTest = null;
+    navigate('dashboard');
+  }
+
+  function resumeSavedTest() {
+    if (!state.savedTest) return;
+    const tests = getAllTests();
+    const test = tests.find(t => t.id === state.savedTest.testId);
+    if (!test) { clearSavedTest(); return; }
+
+    state.currentTest = test;
+    state.currentModule = state.savedTest.currentModule;
+    state.currentQuestionIdx = state.savedTest.currentQuestionIdx;
+    state.answers = state.savedTest.answers || {};
+    state.marked = new Set(state.savedTest.marked || []);
+    state.timeLeft = state.savedTest.timeLeft;
+
+    clearSavedTest();
+    showTestInterface();
+  }
+
+  function discardSavedTest() {
+    clearSavedTest();
+    renderDashboard();
+    renderTests();
+  }
+
+  function getAllTests() {
+    const base = window.SAT_TESTS || [];
+    const extra = window.SAT_TESTS_EXTRA || [];
+    return [...base, ...extra];
   }
 
   function getAllQuestions() {
@@ -577,7 +648,7 @@ const App = (() => {
     if (result) {
       state._lastResult = result;
       // Need to load the test for question details
-      const tests = window.SAT_TESTS || [];
+      const tests = getAllTests();
       state.currentTest = tests.find(t => t.id === testId);
       navigate('results');
     }
@@ -590,13 +661,14 @@ const App = (() => {
       return;
     }
 
-    const tests = window.SAT_TESTS || [];
+    const tests = getAllTests();
     if (!state.currentTest) state.currentTest = tests.find(t => t.id === result.testId);
 
     document.getElementById('results-subtitle').textContent =
       `${getTestName(result.testId)} — ${new Date(result.date).toLocaleDateString()}`;
 
     // Score circles
+    clearSavedTest();
     animateScore('total-score-value', 'total-score-ring', result.totalScore, 1600);
     animateScore('rw-score-value', 'rw-score-ring', result.rwScore, 800);
     animateScore('math-score-value', 'math-score-ring', result.mathScore, 800);
